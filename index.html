@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026/27 DT Expenditure &amp; Budget Tracker</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">DT</div>
+        <div>
+          <h1>2026/27 DT Expenditure &amp; Budget Tracker</h1>
+          <p class="subtitle">Design &amp; Technology Department &bull; Actual &amp; Upcoming Purchases</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnManageBudgets" class="btn btn-secondary" type="button" title="Set budget caps per category">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          Budget Limits
+        </button>
+        <button id="btnExportExcel" class="btn btn-secondary" type="button" title="Download updated Excel (.xlsx) report">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Export Excel (.xlsx)
+        </button>
+        <div class="dropdown">
+          <button id="btnDataMenu" class="btn btn-secondary" type="button">
+            Data Backup &#9662;
+          </button>
+          <div id="dataMenuPopup" class="dropdown-menu hidden">
+            <button id="btnExportJson" type="button">Download JSON Backup</button>
+            <label class="file-menu-item">
+              Import JSON Backup
+              <input id="inputImportJson" type="file" accept=".json" hidden />
+            </label>
+            <hr />
+            <button id="btnResetData" type="button" class="danger-text">Reset to Original PDF Data</button>
+          </div>
+        </div>
+        <button id="btnUploadPdf" class="btn btn-accent" type="button" title="Upload a PDF or receipt image to detect expenditures automatically">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><polyline points="9 15 12 12 15 15"/></svg>
+          Upload PDF / Receipt
+        </button>
+        <button id="btnAdd" class="btn btn-primary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Add Manually
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="container">
+      <!-- KPI Overview -->
+      <section class="kpi-grid" id="kpiGrid">
+        <div class="kpi-card kpi-paid">
+          <div class="kpi-label">Actual Spent (Paid)</div>
+          <div class="kpi-value" id="kpiPaidHkd">HK$ 0.00</div>
+          <div class="kpi-meta"><span id="kpiPaidCny">¥0.00</span> &bull; <span id="kpiPaidCount">0</span> orders</div>
+        </div>
+        <div class="kpi-card kpi-upcoming">
+          <div class="kpi-label">Upcoming / Planned</div>
+          <div class="kpi-value" id="kpiUpcomingHkd">HK$ 0.00</div>
+          <div class="kpi-meta"><span id="kpiUpcomingCny">¥0.00</span> &bull; <span id="kpiUpcomingCount">0</span> items</div>
+        </div>
+        <div class="kpi-card kpi-total">
+          <div class="kpi-label">Projected Total (Paid + Upcoming)</div>
+          <div class="kpi-value" id="kpiTotalHkd">HK$ 0.00</div>
+          <div class="kpi-meta"><span id="kpiTotalCny">¥0.00</span> &bull; <span id="kpiTotalCount">0</span> total records</div>
+        </div>
+        <div class="kpi-card kpi-remaining">
+          <div class="kpi-label">Remaining Allocated Budget</div>
+          <div class="kpi-value" id="kpiRemainingHkd">Not Set</div>
+          <div class="kpi-meta" id="kpiRemainingMeta">Click "Budget Limits" to set caps</div>
+        </div>
+      </section>
+
+      <!-- Budget Category Cards -->
+      <section class="section-block">
+        <div class="section-header">
+          <h2>Budget Categories Breakdown</h2>
+          <span class="hint-text">Click any category card to filter the table below</span>
+        </div>
+        <div class="category-grid" id="categoryGrid"></div>
+      </section>
+
+      <!-- Filters & Controls -->
+      <section class="table-panel">
+        <div class="filter-bar">
+          <div class="search-box">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="searchInput" type="search" placeholder="Search item, shop, Chinese spec, order no., or note..." />
+          </div>
+
+          <div class="status-pills" id="statusPills">
+            <button type="button" class="pill active" data-status="all">All</button>
+            <button type="button" class="pill" data-status="paid">Paid</button>
+            <button type="button" class="pill" data-status="upcoming">Upcoming</button>
+            <button type="button" class="pill" data-status="pending">Ordered / Pending</button>
+          </div>
+
+          <div class="filter-selects">
+            <select id="categoryFilter" aria-label="Filter by budget category">
+              <option value="all">All Budget Categories</option>
+            </select>
+            <select id="sortSelect" aria-label="Sort records">
+              <option value="date-desc">Date (Newest first)</option>
+              <option value="date-asc">Date (Oldest first)</option>
+              <option value="pdf-asc">Original PDF Order</option>
+              <option value="hkd-desc">Cost HKD (High → Low)</option>
+              <option value="hkd-asc">Cost HKD (Low → High)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="filter-summary">
+          <div id="filteredSummaryText">Showing 0 records</div>
+          <button id="btnClearFilters" type="button" class="link-btn hidden">Clear filters</button>
+        </div>
+
+        <!-- Expenditure Table -->
+        <div class="table-wrapper">
+          <table class="exp-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Date</th>
+                <th>Budget Category</th>
+                <th>Shop / Supplier</th>
+                <th>Item &amp; Specification</th>
+                <th class="num">Qty</th>
+                <th class="num">Cost (CNY)</th>
+                <th class="num">Cost (HKD)</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+            <tfoot id="tableFoot"></tfoot>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Add / Edit Expenditure Modal -->
+  <div id="expModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalTitle">Add Expenditure</h3>
+        <button id="btnCloseModal" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="expForm">
+        <input type="hidden" id="fieldId" />
+
+        <!-- Optional PDF / Receipt Auto-Fill Strip inside Manual Modal -->
+        <div id="manualAutofillBar" class="autofill-bar">
+          <div class="autofill-info">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span id="autofillStatusText">Have a PDF quotation or receipt? Auto-fill the fields below or type manually.</span>
+          </div>
+          <label class="btn btn-secondary btn-sm">
+            Auto-fill from PDF
+            <input id="inputAutofillPdf" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden />
+          </label>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="fieldStatus">Status *</label>
+            <select id="fieldStatus" required>
+              <option value="upcoming">Upcoming / Planned</option>
+              <option value="pending">Ordered / Pending Claim</option>
+              <option value="paid">Paid / Completed</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="fieldDate">Date (Actual or Target) *</label>
+            <input id="fieldDate" type="date" required />
+          </div>
+
+          <div class="form-group span-2">
+            <label for="fieldCategorySelect">Budget Category *</label>
+            <div class="inline-combo">
+              <select id="fieldCategorySelect"></select>
+              <input id="fieldCategoryCustom" type="text" class="hidden" placeholder="Enter new budget category name..." />
+            </div>
+          </div>
+
+          <div class="form-group span-2">
+            <label for="fieldShop">Shop / Supplier *</label>
+            <input id="fieldShop" type="text" list="shopSuggestions" required placeholder="e.g. 深圳市裕誉微电子, RS Components, Local Hardware Shop..." />
+            <datalist id="shopSuggestions"></datalist>
+          </div>
+
+          <div class="form-group span-2">
+            <label for="fieldItemEn">Item Name (English) *</label>
+            <input id="fieldItemEn" type="text" required placeholder="e.g. PLA 3D Printing Filament (1kg Spools)" />
+          </div>
+
+          <div class="form-group span-2">
+            <label for="fieldItemZh">Chinese Name / Detailed Specification</label>
+            <input id="fieldItemZh" type="text" placeholder="e.g. 拓竹 PLA Basic 耗材 1kg (黑白灰各2卷)" />
+          </div>
+
+          <div class="form-group">
+            <label for="fieldQty">Quantity *</label>
+            <input id="fieldQty" type="number" min="1" step="1" value="1" required />
+          </div>
+
+          <div class="form-group">
+            <label for="fieldCurrencyMode">Currency Input Mode</label>
+            <select id="fieldCurrencyMode">
+              <option value="cny">CNY (¥) → Auto-convert to HKD</option>
+              <option value="hkd">Direct HKD ($)</option>
+            </select>
+          </div>
+
+          <!-- CNY Calculator Row -->
+          <div id="cnyCalcGroup" class="calc-box span-2">
+            <div class="calc-grid">
+              <div class="form-group">
+                <label for="fieldCny">Cost in CNY (¥)</label>
+                <input id="fieldCny" type="number" min="0" step="0.01" placeholder="0.00" />
+              </div>
+              <div class="form-group">
+                <label for="fieldRate">Exchange Rate (1 CNY = HKD)</label>
+                <input id="fieldRate" type="number" min="0.0001" step="0.000001" value="1.188000" />
+              </div>
+              <div class="form-group checkbox-group">
+                <label class="checkbox-label">
+                  <input id="fieldAddFee" type="checkbox" checked />
+                  Include +1% AlipayHK handling fee
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="fieldHkd">Final / Estimated Cost (HKD $) *</label>
+            <input id="fieldHkd" type="number" min="0" step="0.01" required placeholder="0.00" />
+          </div>
+
+          <div class="form-group">
+            <label for="fieldOrderNo">Order / Quote / Receipt No.</label>
+            <input id="fieldOrderNo" type="text" placeholder="Optional reference number" />
+          </div>
+
+          <div class="form-group span-2">
+            <label for="fieldNotes">Notes / Purpose</label>
+            <input id="fieldNotes" type="text" placeholder="Optional note (e.g. For S3 robotics project, awaiting quotation...)" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btnCancelModal" type="button" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveExp">Save Expenditure</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Upload PDF / Receipt Smart Detection Modal -->
+  <div id="pdfImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pdfModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="pdfModalTitle">Import Expenditures from PDF / Receipt</h3>
+          <p class="modal-sub">Upload a Taobao/AlipayHK receipt PDF, supplier quotation, invoice, or screenshot to detect date, shop, items, and cost.</p>
+        </div>
+        <button id="btnClosePdfModal" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="pdf-modal-body">
+        <!-- Dropzone -->
+        <label id="pdfDropzone" class="pdf-dropzone">
+          <input id="inputPdfBatch" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden />
+          <div class="dropzone-icon">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><polyline points="9 15 12 12 15 15"/></svg>
+          </div>
+          <div class="dropzone-title">Drop PDF or Receipt Image here, or <span class="underline-link">click to browse</span></div>
+          <div class="dropzone-hint">Supports single or multi-page PDFs (quotations, invoices, Taobao/AlipayHK receipts) and PNG/JPG screenshots</div>
+        </label>
+
+        <!-- Loading State -->
+        <div id="pdfLoadingBox" class="pdf-status-box hidden">
+          <div class="spinner"></div>
+          <div id="pdfLoadingText">Scanning PDF pages and extracting expenditure details...</div>
+        </div>
+
+        <!-- Error / Empty Notice -->
+        <div id="pdfErrorBox" class="pdf-error-box hidden"></div>
+
+        <!-- Detected Items Review Area -->
+        <div id="pdfReviewSection" class="pdf-review-section hidden">
+          <div class="review-toolbar">
+            <div>
+              <strong id="pdfDetectedHeading">Detected 0 expenditures</strong>
+              <span id="pdfDetectedSub" class="hint-text">Review or edit any field below before adding to your tracker.</span>
+            </div>
+            <div class="review-toolbar-actions">
+              <label class="checkbox-label">
+                <input id="chkSelectAllDetected" type="checkbox" checked />
+                Select All
+              </label>
+              <select id="bulkCategoryApply" class="compact-select" aria-label="Set category for all detected items">
+                <option value="">Set Category for All...</option>
+              </select>
+              <select id="bulkStatusApply" class="compact-select" aria-label="Set status for all detected items">
+                <option value="">Set Status for All...</option>
+                <option value="paid">All → Paid</option>
+                <option value="upcoming">All → Upcoming</option>
+                <option value="pending">All → Pending</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="detectedCardsList" class="detected-list"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btnSwitchToManual" type="button" class="btn btn-secondary" style="margin-right:auto;">Switch to Manual Input</button>
+        <button id="btnCancelPdfModal" type="button" class="btn btn-secondary">Cancel</button>
+        <button id="btnConfirmImportPdf" type="button" class="btn btn-primary" disabled>Add Selected Expenditures</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Budget Limits Modal -->
+  <div id="budgetModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="budgetModalTitle">
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <h3 id="budgetModalTitle">Allocated Budget Limits (HKD)</h3>
+        <button id="btnCloseBudgetModal" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="budgetForm">
+        <p class="modal-desc">Set an optional total HKD budget cap for each category to track remaining funds against Paid and Upcoming expenditures. Leave blank or 0 if uncapped.</p>
+        <div id="budgetInputsContainer" class="budget-inputs"></div>
+        <div class="modal-footer">
+          <button id="btnCancelBudget" type="button" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Budget Limits</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
