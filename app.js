@@ -978,24 +978,166 @@
     showToast("Downloaded updated Excel (.xlsx) report");
   }
 
-  // --- PDF / Receipt Detection (Backend API + Offline Fallback) ---
+  // --- PDF / Receipt Detection (Backend API + Smart Client Parser) ---
   let detectedCandidates = [];
+  let currentPreviewUrl = null;
+
+  function detectCategoryFromText(text) {
+    const t = String(text || "").toLowerCase();
+    if (t.includes("after renovation") || t.includes("renovation")) return "2026/27 DT Budget for after renovation";
+    if (t.includes("recurrent grant") || t.includes("recurrent")) return "2026/27 DT recurrent grant";
+    if (t.includes("dt society") || t.includes("society")) return "2026/27 DT society";
+    return DEFAULT_CATEGORIES[0];
+  }
+
+  function parseReceiptTextClient(text, sourceLabel) {
+    const raw = String(text || "").trim();
+    if (!raw) return [];
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const cat = detectCategoryFromText(raw);
+
+    // 1. Check AlipayHK Transaction Receipt (like -HKD 1,312.85 / 訂單金額 / 備註)
+    if (/淘寶交易|淘宝交易|訂單金額|商戶訂單號|1CNY\s*=/.test(raw)) {
+      const mPaid = raw.match(/-\s*HKD\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mOrdAmt = raw.match(/HKD\s*([0-9,]+\.[0-9]{1,2})\s*[\(（]\s*CNY\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mRate = raw.match(/1\s*CNY\s*=\s*([0-9]+\.[0-9]+)\s*HKD/i);
+      const mDt = raw.match(/(\d{2})\/(\d{2})\/(\d{2})\s+\d{2}:\d{2}/);
+      const mIso = raw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
+
+      let dateStr = new Date().toISOString().slice(0, 10);
+      if (mDt) dateStr = `20${mDt[3]}-${mDt[2]}-${mDt[1]}`;
+      else if (mIso) dateStr = `${mIso[1]}-${String(mIso[2]).padStart(2, "0")}-${String(mIso[3]).padStart(2, "0")}`;
+
+      let shop = "";
+      for (let i = 0; i < lines.length; i++) {
+        if (/訂單詳情|订单详情/.test(lines[i])) {
+          let val = lines[i].replace(/^.*?(?:訂單詳情|订单详情)\s*[:：]?\s*/, "").trim();
+          if (!val && i + 1 < lines.length) val = lines[i + 1];
+          shop = val.replace(/\s*與其他.*$/, "").replace(/\s*[\(（]如適用[\)）].*$/, "").trim();
+          break;
+        }
+      }
+
+      const mMerch = raw.match(/(?:商戶訂單號|商户订单号)\s*[:：]?\s*(T200P)?([A-Z0-9]{12,30})/i);
+      const orderNo = mMerch ? mMerch[2].trim() : "";
+
+      const itemLines = [];
+      let inNotes = false;
+      for (const ln of lines) {
+        if (/備註|备注/.test(ln)) {
+          inNotes = true;
+          const rest = ln.replace(/^.*?(?:備註|备注)\s*[:：]?\s*/, "").trim();
+          if (rest) itemLines.push(rest);
+          continue;
+        }
+        if (inNotes) {
+          if (/對此訂單|对此订单|聯繫客服|联系客服/.test(ln)) break;
+          itemLines.push(ln);
+        }
+      }
+      const itemSpec = itemLines.join(" ").trim();
+      const mQty = itemSpec.match(/[x×]\s*(\d{1,3})\b/i);
+      const qty = mQty ? Math.max(1, parseInt(mQty[1], 10)) : 1;
+
+      const cny = mOrdAmt ? parseFloat(mOrdAmt[2].replace(/,/g, "")) || 0 : 0;
+      const rate = mRate ? parseFloat(mRate[1]) || 1.188 : 1.188;
+      const hkd = mPaid
+        ? parseFloat(mPaid[1].replace(/,/g, "")) || 0
+        : (mOrdAmt ? parseFloat(mOrdAmt[1].replace(/,/g, "")) || 0 : 0);
+
+      return [{
+        status: "paid",
+        date: dateStr,
+        category: cat,
+        shop: shop || "Taobao / AlipayHK",
+        itemEn: itemSpec || (shop ? `Taobao Order ${shop}` : "AlipayHK Purchase"),
+        itemZh: itemSpec,
+        qty,
+        cny: Number(cny.toFixed(2)),
+        rate,
+        hkd: Number(hkd.toFixed(2)),
+        orderNo,
+        notes: sourceLabel ? `From ${sourceLabel}` : "Pasted AlipayHK receipt"
+      }];
+    }
+
+    // 2. Check Cost-Sheet Tabular Rows (Tab/pipe/multi-space separated with Date + costs)
+    const sheetRows = [];
+    for (const ln of lines) {
+      const mDate = ln.match(/\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2})\b/);
+      if (!mDate) continue;
+      if (/subtotal|grand total|budget category|shop \/ supplier/i.test(ln)) continue;
+      const nums = [...ln.matchAll(/(?:HK\$|HKD|CNY|RMB|¥|￥)?\s*([0-9,]+\.[0-9]{2})\b/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")));
+      if (nums.length === 0) continue;
+
+      const dParts = mDate[1].replace(/\//g, "-").split("-");
+      const dateStr = `${dParts[0]}-${dParts[1].padStart(2, "0")}-${dParts[2].padStart(2, "0")}`;
+      const hkdVal = nums[nums.length - 1];
+      const cnyVal = nums.length >= 2 ? nums[nums.length - 2] : 0;
+
+      let rest = ln.replace(mDate[0], "").replace(/(?:HK\$|HKD|CNY|RMB|¥|￥)?\s*[0-9,]+\.[0-9]{2}/gi, "").trim();
+      let qty = 1;
+      const mQ = rest.match(/\b(\d{1,3})\s*$/);
+      if (mQ) {
+        qty = Math.max(1, parseInt(mQ[1], 10));
+        rest = rest.slice(0, mQ.index).trim();
+      }
+      const segs = rest.split(/\t|\||\s{2,}/).map((s) => s.trim()).filter(Boolean);
+      const rowCat = detectCategoryFromText(ln);
+      const shop = segs.length >= 2 ? segs[0] : "Supplier";
+      const item = segs.length >= 2 ? segs.slice(1).join(" - ") : (segs[0] || "Cost Sheet Item");
+
+      sheetRows.push({
+        status: /upcoming|planned|quote/i.test(ln) ? "upcoming" : "paid",
+        date: dateStr,
+        category: rowCat,
+        shop,
+        itemEn: item,
+        itemZh: "",
+        qty,
+        cny: Number(cnyVal.toFixed(2)),
+        rate: cnyVal > 0 ? 1.188 : 0,
+        hkd: Number(hkdVal.toFixed(2)),
+        orderNo: "",
+        notes: sourceLabel ? `Cost sheet: ${sourceLabel}` : "Pasted cost sheet"
+      });
+    }
+    if (sheetRows.length > 0) return sheetRows;
+
+    // 3. Fallback General Receipt / Quotation
+    const today = new Date().toISOString().slice(0, 10);
+    const mDate = raw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    const dateStr = mDate ? `${mDate[1]}-${String(mDate[2]).padStart(2, "0")}-${String(mDate[3]).padStart(2, "0")}` : today;
+    const mHkd = raw.match(/(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/i);
+    const mCny = raw.match(/(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/i);
+    const hkd = mHkd ? parseFloat(mHkd[1].replace(/,/g, "")) || 0 : 0;
+    const cny = mCny ? parseFloat(mCny[1].replace(/,/g, "")) || 0 : 0;
+    return [{
+      status: /quotation|quote|proforma/i.test(raw) ? "upcoming" : "paid",
+      date: dateStr,
+      category: cat,
+      shop: lines[0].slice(0, 50),
+      itemEn: (lines[1] || lines[0]).slice(0, 90),
+      itemZh: "",
+      qty: 1,
+      cny,
+      rate: cny > 0 ? 1.188 : 0,
+      hkd: hkd > 0 ? hkd : (cny > 0 ? Number((cny * 1.188 * 1.01).toFixed(2)) : 0),
+      orderNo: "",
+      notes: sourceLabel || "Pasted receipt"
+    }];
+  }
 
   async function extractTextFromPdfClientFallback(file) {
-    // Lightweight client-side text fallback if server.py is not running
+    if (!file.name.toLowerCase().endsWith(".pdf")) return [];
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     const latin = new TextDecoder("latin1").decode(bytes);
     const chunks = [];
-
-    // Extract uncompressed literal PDF strings (...)
     const litRegex = /\(([^()\\]{3,200})\)/g;
     let m;
-    while ((m = litRegex.exec(latin)) !== null) {
-      chunks.push(m[1]);
-    }
+    while ((m = litRegex.exec(latin)) !== null) chunks.push(m[1]);
 
-    // Also try DecompressionStream on FlateDecode streams when supported
     if (typeof DecompressionStream !== "undefined") {
       const streamRegex = /stream\r?\n/g;
       while ((m = streamRegex.exec(latin)) !== null) {
@@ -1014,44 +1156,12 @@
             const decompressedBuf = await new Response(ds.readable).arrayBuffer();
             const txt = new TextDecoder("utf-8", { fatal: false }).decode(decompressedBuf);
             let tm;
-            while ((tm = litRegex.exec(txt)) !== null) {
-              chunks.push(tm[1]);
-            }
-          } catch (_) {
-            // ignore non-flate stream
-          }
+            while ((tm = litRegex.exec(txt)) !== null) chunks.push(tm[1]);
+          } catch (_) {}
         }
       }
     }
-
-    const combined = chunks.join("\n");
-    if (!combined.trim()) return [];
-
-    const today = new Date().toISOString().slice(0, 10);
-    const dateMatch = combined.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
-    const dateStr = dateMatch
-      ? `${dateMatch[1]}-${String(dateMatch[2]).padStart(2, "0")}-${String(dateMatch[3]).padStart(2, "0")}`
-      : today;
-    const hkdMatch = combined.match(/(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/i);
-    const cnyMatch = combined.match(/(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/i);
-    const hkd = hkdMatch ? parseFloat(hkdMatch[1].replace(/,/g, "")) || 0 : 0;
-    const cny = cnyMatch ? parseFloat(cnyMatch[1].replace(/,/g, "")) || 0 : 0;
-    const isQuote = /quotation|quote|proforma/i.test(combined);
-
-    return [{
-      status: isQuote ? "upcoming" : "paid",
-      date: dateStr,
-      category: DEFAULT_CATEGORIES[0],
-      shop: file.name.replace(/\.[^.]+$/, ""),
-      itemEn: "Detected from " + file.name,
-      itemZh: "",
-      qty: 1,
-      cny: cny,
-      rate: cny > 0 ? 1.188 : 0,
-      hkd: hkd > 0 ? hkd : (cny > 0 ? Number((cny * 1.188 * 1.01).toFixed(2)) : 0),
-      orderNo: "",
-      notes: "Imported offline from " + file.name
-    }];
+    return parseReceiptTextClient(chunks.join("\n"), file.name);
   }
 
   async function parseUploadedFile(file) {
@@ -1078,12 +1188,11 @@
       }
     }
 
-    // Fallback when opened directly via file:// without server.py running
     const fallbackItems = await extractTextFromPdfClientFallback(file);
     if (fallbackItems.length > 0) {
       return { ok: true, filename: file.name, pageCount: 1, items: fallbackItems, offlineFallback: true };
     }
-    throw lastErr || new Error("Could not connect to local PDF parser. Run Start_DT_Tracker.command for full PDF & OCR detection.");
+    throw lastErr || new Error("Could not connect to local PDF parser. Run Start_DT_Tracker.command for full PDF & OCR detection, or paste the receipt text below.");
   }
 
   function fillManualFormWithDetected(det, sourceName) {
@@ -1146,8 +1255,46 @@
   const bulkCategoryApply = document.getElementById("bulkCategoryApply");
   const bulkStatusApply = document.getElementById("bulkStatusApply");
 
+  function showUploadedPreview(file) {
+    const grid = document.querySelector(".upload-source-grid");
+    const box = document.getElementById("uploadedPreviewBox");
+    const imgEl = document.getElementById("uploadedImgPreview");
+    const pdfBadge = document.getElementById("uploadedPdfBadge");
+    document.getElementById("previewFileName").textContent = file.name;
+
+    if (currentPreviewUrl) {
+      URL.revokeObjectURL(currentPreviewUrl);
+      currentPreviewUrl = null;
+    }
+
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name)) {
+      currentPreviewUrl = URL.createObjectURL(file);
+      imgEl.src = currentPreviewUrl;
+      imgEl.classList.remove("hidden");
+      pdfBadge.classList.add("hidden");
+    } else {
+      imgEl.classList.add("hidden");
+      pdfBadge.textContent = `PDF Document (${(file.size / 1024).toFixed(0)} KB)`;
+      pdfBadge.classList.remove("hidden");
+    }
+    box.classList.remove("hidden");
+    grid.classList.add("with-preview");
+  }
+
+  function clearUploadedPreview() {
+    const grid = document.querySelector(".upload-source-grid");
+    const box = document.getElementById("uploadedPreviewBox");
+    if (currentPreviewUrl) {
+      URL.revokeObjectURL(currentPreviewUrl);
+      currentPreviewUrl = null;
+    }
+    box.classList.add("hidden");
+    grid.classList.remove("with-preview");
+  }
+
   function resetPdfModalState() {
     detectedCandidates = [];
+    clearUploadedPreview();
     pdfLoadingBox.classList.add("hidden");
     pdfErrorBox.classList.add("hidden");
     pdfReviewSection.classList.add("hidden");
@@ -1155,6 +1302,7 @@
     btnConfirmImportPdf.disabled = true;
     btnConfirmImportPdf.textContent = "Add Selected Expenditures";
     inputPdfBatch.value = "";
+    document.getElementById("pasteReceiptText").value = "";
   }
 
   function openPdfImportModal() {
@@ -1189,72 +1337,42 @@
       ).join("");
 
       return `
-        <div class="detected-card ${cand._checked ? "" : "unchecked"}" data-idx="${idx}">
-          <div class="detected-card-top">
-            <label class="detected-check-title">
-              <input type="checkbox" data-field="_checked" ${cand._checked ? "checked" : ""} />
-              <span>Item #${idx + 1}${cand.page ? ` (Page ${cand.page})` : ""}</span>
-              ${cand._duplicate ? '<span class="dup-badge">Already in tracker (same Order No.)</span>' : ""}
-            </label>
-            <button type="button" class="action-btn" data-open-manual="${idx}" title="Edit in full manual form instead">
-              Open in Manual Form
-            </button>
-          </div>
-
-          <div class="detected-grid">
-            <div class="detected-field">
-              <label>Status</label>
-              <select data-field="status">
-                <option value="paid" ${cand.status === "paid" ? "selected" : ""}>Paid / Completed</option>
-                <option value="upcoming" ${cand.status === "upcoming" ? "selected" : ""}>Upcoming / Planned</option>
-                <option value="pending" ${cand.status === "pending" ? "selected" : ""}>Ordered / Pending</option>
-              </select>
-            </div>
-            <div class="detected-field">
-              <label>Date</label>
-              <input type="date" data-field="date" value="${escapeHtml(cand.date)}" />
-            </div>
-            <div class="detected-field span-2">
-              <label>Budget Category</label>
-              <select data-field="category">${catOptions}</select>
-            </div>
-
-            <div class="detected-field span-2">
-              <label>Shop / Supplier</label>
-              <input type="text" data-field="shop" value="${escapeHtml(cand.shop)}" />
-            </div>
-            <div class="detected-field span-2">
-              <label>Order / Quote / Ref No.</label>
-              <input type="text" data-field="orderNo" value="${escapeHtml(cand.orderNo)}" />
-            </div>
-
-            <div class="detected-field span-2">
-              <label>Item Name (English)</label>
-              <input type="text" data-field="itemEn" value="${escapeHtml(cand.itemEn)}" />
-            </div>
-            <div class="detected-field span-2">
-              <label>Chinese Name / Specification</label>
-              <input type="text" data-field="itemZh" value="${escapeHtml(cand.itemZh)}" />
-            </div>
-
-            <div class="detected-field">
-              <label>Qty</label>
-              <input type="number" min="1" step="1" data-field="qty" value="${Number(cand.qty) || 1}" />
-            </div>
-            <div class="detected-field">
-              <label>Cost (CNY ¥)</label>
-              <input type="number" min="0" step="0.01" data-field="cny" value="${Number(cand.cny || 0).toFixed(2)}" />
-            </div>
-            <div class="detected-field">
-              <label>Cost (HKD $)</label>
-              <input type="number" min="0" step="0.01" data-field="hkd" value="${Number(cand.hkd || 0).toFixed(2)}" />
-            </div>
-            <div class="detected-field">
-              <label>Notes</label>
-              <input type="text" data-field="notes" value="${escapeHtml(cand.notes || "")}" />
-            </div>
-          </div>
-        </div>
+        <tr class="detected-card ${cand._checked ? "" : "unchecked"}" data-idx="${idx}">
+          <td style="text-align:center; padding-top:10px;">
+            <input type="checkbox" data-field="_checked" ${cand._checked ? "checked" : ""} />
+          </td>
+          <td>
+            <input type="date" data-field="date" value="${escapeHtml(cand.date)}" />
+          </td>
+          <td>
+            <select data-field="category">${catOptions}</select>
+          </td>
+          <td>
+            <input type="text" data-field="shop" value="${escapeHtml(cand.shop)}" placeholder="Shop / Supplier" />
+            ${cand._duplicate ? '<div class="dup-badge" style="margin-top:4px;display:inline-block;">Duplicate Order No.</div>' : ""}
+          </td>
+          <td>
+            <input type="text" data-field="itemEn" value="${escapeHtml(cand.itemEn)}" placeholder="Item & Specification" />
+            <input type="text" class="review-sub-input" data-field="itemZh" value="${escapeHtml(cand.itemZh)}" placeholder="Chinese name / spec (optional)" />
+          </td>
+          <td>
+            <input type="number" min="1" step="1" data-field="qty" value="${Number(cand.qty) || 1}" />
+          </td>
+          <td>
+            <input type="number" min="0" step="0.01" data-field="cny" value="${Number(cand.cny || 0).toFixed(2)}" />
+          </td>
+          <td>
+            <input type="number" min="0" step="0.01" data-field="hkd" value="${Number(cand.hkd || 0).toFixed(2)}" />
+          </td>
+          <td>
+            <select data-field="status">
+              <option value="paid" ${cand.status === "paid" ? "selected" : ""}>Paid</option>
+              <option value="upcoming" ${cand.status === "upcoming" ? "selected" : ""}>Upcoming</option>
+              <option value="pending" ${cand.status === "pending" ? "selected" : ""}>Pending</option>
+            </select>
+            <input type="text" class="review-sub-input" data-field="orderNo" value="${escapeHtml(cand.orderNo)}" placeholder="Order No." />
+          </td>
+        </tr>
       `;
     }).join("");
 
@@ -1282,9 +1400,11 @@
 
     if (detectedCandidates.length === 0) {
       pdfReviewSection.classList.add("hidden");
+      const extraOcrMsg = res.ocrError
+        ? `<br><br><strong>Why:</strong> macOS Vision OCR reported <code>${escapeHtml(res.ocrError)}</code>. Launch the app via <strong>Start_DT_Tracker.command</strong> in Finder for full image/screenshot OCR, or paste the receipt text above.`
+        : ` You can paste copied receipt text above, click <strong>+ Add Row</strong>, or use <strong>Switch to Manual Input</strong>.`;
       pdfErrorBox.innerHTML =
-        `No expenditure items could be detected from <strong>${escapeHtml(res.filename)}</strong>. ` +
-        `If this is a scanned image PDF, make sure the local server is started via <code>Start_DT_Tracker.command</code>, or click <strong>Switch to Manual Input</strong> below.`;
+        `No expenditure items could be auto-detected from <strong>${escapeHtml(res.filename)}</strong>.${extraOcrMsg}`;
       pdfErrorBox.classList.remove("hidden");
       updateImportButtonCount();
       return;
@@ -1298,9 +1418,10 @@
 
   async function handlePdfBatchFile(file) {
     if (!file) return;
+    showUploadedPreview(file);
     pdfErrorBox.classList.add("hidden");
     pdfReviewSection.classList.add("hidden");
-    document.getElementById("pdfLoadingText").textContent = `Scanning "${file.name}" and detecting date, shop, items, and cost...`;
+    document.getElementById("pdfLoadingText").textContent = `Scanning "${file.name}" and detecting Date, Budget Category, Shop, Item & Cost...`;
     pdfLoadingBox.classList.remove("hidden");
     btnConfirmImportPdf.disabled = true;
 
@@ -1313,6 +1434,45 @@
       pdfErrorBox.classList.remove("hidden");
     }
   }
+
+  document.getElementById("btnClearUpload").addEventListener("click", () => {
+    clearUploadedPreview();
+    inputPdfBatch.value = "";
+    inputPdfBatch.click();
+  });
+
+  document.getElementById("btnParsePastedText").addEventListener("click", () => {
+    const txt = document.getElementById("pasteReceiptText").value;
+    const parsed = parseReceiptTextClient(txt, "Pasted Receipt");
+    openPdfImportModalWithResults({
+      ok: true,
+      filename: "Pasted Text",
+      pageCount: 1,
+      items: parsed
+    });
+  });
+
+  document.getElementById("btnAddBlankDetectedRow").addEventListener("click", () => {
+    detectedCandidates.push({
+      status: "paid",
+      date: new Date().toISOString().slice(0, 10),
+      category: DEFAULT_CATEGORIES[0],
+      shop: "",
+      itemEn: "",
+      itemZh: "",
+      qty: 1,
+      cny: 0,
+      rate: 1.188,
+      hkd: 0,
+      orderNo: "",
+      notes: "",
+      _checked: true,
+      _duplicate: false
+    });
+    pdfErrorBox.classList.add("hidden");
+    pdfReviewSection.classList.remove("hidden");
+    renderDetectedCards();
+  });
 
   document.getElementById("btnUploadPdf").addEventListener("click", openPdfImportModal);
   document.getElementById("btnClosePdfModal").addEventListener("click", closePdfImportModal);

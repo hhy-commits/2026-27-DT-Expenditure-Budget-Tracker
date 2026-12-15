@@ -274,15 +274,34 @@
       </div>
 
       <div class="pdf-modal-body">
-        <!-- Dropzone -->
-        <label id="pdfDropzone" class="pdf-dropzone">
-          <input id="inputPdfBatch" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden />
-          <div class="dropzone-icon">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><polyline points="9 15 12 12 15 15"/></svg>
+        <!-- Dropzone + Paste Text Fallback -->
+        <div class="upload-source-grid">
+          <label id="pdfDropzone" class="pdf-dropzone">
+            <input id="inputPdfBatch" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden />
+            <div class="dropzone-icon">
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><polyline points="9 15 12 12 15 15"/></svg>
+            </div>
+            <div class="dropzone-title">Drop PDF, Cost Sheet, or Receipt Image here, or <span class="underline-link">click to browse</span></div>
+            <div class="dropzone-hint">Supports AlipayHK receipts, Taobao orders, cost-sheet PDFs, supplier quotations &amp; PNG/JPG screenshots</div>
+          </label>
+
+          <div id="uploadedPreviewBox" class="uploaded-preview-box hidden">
+            <div class="preview-header">
+              <span id="previewFileName">Uploaded File</span>
+              <button id="btnClearUpload" type="button" class="link-btn">Change file</button>
+            </div>
+            <img id="uploadedImgPreview" class="hidden" alt="Uploaded receipt preview" />
+            <div id="uploadedPdfBadge" class="pdf-file-badge hidden"></div>
           </div>
-          <div class="dropzone-title">Drop PDF or Receipt Image here, or <span class="underline-link">click to browse</span></div>
-          <div class="dropzone-hint">Supports single or multi-page PDFs (quotations, invoices, Taobao/AlipayHK receipts) and PNG/JPG screenshots</div>
-        </label>
+        </div>
+
+        <details id="pasteTextDetails" class="paste-details">
+          <summary>Or paste text copied from a receipt / cost sheet (works offline &amp; on GitHub Pages)</summary>
+          <div class="paste-body">
+            <textarea id="pasteReceiptText" rows="4" placeholder="Paste AlipayHK receipt text, Taobao order details, or cost sheet rows here..."></textarea>
+            <button id="btnParsePastedText" type="button" class="btn btn-secondary btn-sm">Detect Fields from Pasted Text</button>
+          </div>
+        </details>
 
         <!-- Loading State -->
         <div id="pdfLoadingBox" class="pdf-status-box hidden">
@@ -293,12 +312,12 @@
         <!-- Error / Empty Notice -->
         <div id="pdfErrorBox" class="pdf-error-box hidden"></div>
 
-        <!-- Detected Items Review Area -->
+        <!-- Detected Items Review Area (Cost Sheet Format) -->
         <div id="pdfReviewSection" class="pdf-review-section hidden">
           <div class="review-toolbar">
             <div>
               <strong id="pdfDetectedHeading">Detected 0 expenditures</strong>
-              <span id="pdfDetectedSub" class="hint-text">Review or edit any field below before adding to your tracker.</span>
+              <span id="pdfDetectedSub" class="hint-text">Verify Date, Budget Category, Shop / Supplier, Item &amp; Specification, Qty, Cost (CNY), and Cost (HKD) below.</span>
             </div>
             <div class="review-toolbar-actions">
               <label class="checkbox-label">
@@ -310,14 +329,32 @@
               </select>
               <select id="bulkStatusApply" class="compact-select" aria-label="Set status for all detected items">
                 <option value="">Set Status for All...</option>
-                <option value="paid">All → Paid</option>
-                <option value="upcoming">All → Upcoming</option>
-                <option value="pending">All → Pending</option>
+                <option value="paid">All &rarr; Paid</option>
+                <option value="upcoming">All &rarr; Upcoming</option>
+                <option value="pending">All &rarr; Pending</option>
               </select>
+              <button id="btnAddBlankDetectedRow" type="button" class="btn btn-secondary btn-sm">+ Add Row</button>
             </div>
           </div>
 
-          <div id="detectedCardsList" class="detected-list"></div>
+          <div class="review-table-wrap">
+            <table class="review-table">
+              <thead>
+                <tr>
+                  <th style="width:32px;"></th>
+                  <th>Date</th>
+                  <th>Budget Category</th>
+                  <th>Shop / Supplier</th>
+                  <th>Item &amp; Specification</th>
+                  <th class="num" style="width:62px;">Qty</th>
+                  <th class="num" style="width:94px;">Cost (CNY)</th>
+                  <th class="num" style="width:94px;">Cost (HKD)</th>
+                  <th>Status / Ref</th>
+                </tr>
+              </thead>
+              <tbody id="detectedCardsList"></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
