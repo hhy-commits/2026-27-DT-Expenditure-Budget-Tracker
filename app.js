@@ -978,7 +978,12 @@
     showToast("Downloaded updated Excel (.xlsx) report");
   }
 
-  // --- PDF / Receipt Detection (Backend API + Smart Client Parser) ---
+  // --- 100% Client-Side PDF.js & Tesseract.js Parsing (Works on GitHub Pages & Offline) ---
+  if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  }
+
   let detectedCandidates = [];
   let currentPreviewUrl = null;
 
@@ -990,40 +995,45 @@
     return DEFAULT_CATEGORIES[0];
   }
 
-  function parseReceiptTextClient(text, sourceLabel) {
+  function parseReceiptTextClient(text, sourceLabel, pageNum, forcedCat) {
     const raw = String(text || "").trim();
     if (!raw) return [];
     const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const cat = detectCategoryFromText(raw);
+    const cat = forcedCat || detectCategoryFromText(raw);
 
-    // 1. Check AlipayHK Transaction Receipt (like -HKD 1,312.85 / 訂單金額 / 備註)
-    if (/淘寶交易|淘宝交易|訂單金額|商戶訂單號|1CNY\s*=/.test(raw)) {
-      const mPaid = raw.match(/-\s*HKD\s*([0-9,]+\.[0-9]{1,2})/i);
-      const mOrdAmt = raw.match(/HKD\s*([0-9,]+\.[0-9]{1,2})\s*[\(（]\s*CNY\s*([0-9,]+\.[0-9]{1,2})/i);
-      const mRate = raw.match(/1\s*CNY\s*=\s*([0-9]+\.[0-9]+)\s*HKD/i);
-      const mDt = raw.match(/(\d{2})\/(\d{2})\/(\d{2})\s+\d{2}:\d{2}/);
-      const mIso = raw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    // 1. Check AlipayHK Transaction Receipt (tolerant of Tesseract CJK spacing like "訂 單 詳 情")
+    const compactRaw = raw.replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1");
+    const compactLines = compactRaw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+    if (/淘寶交易|淘宝交易|訂單金額|商戶訂單號|1\s*CNY\s*=/.test(compactRaw)) {
+      const mPaid = compactRaw.match(/[-—–~]\s*HKD\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mOrdAmt = compactRaw.match(/HKD\s*([0-9,]+\.[0-9]{1,2})\s*[\(（]\s*CNY\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mDisc = compactRaw.match(/(?:AlipayHK[^\n]*減[^\n]*|優惠[^\n]*?)\s+HKD\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mFee = compactRaw.match(/(?:手續費|手续费)\s+HKD\s*([0-9,]+\.[0-9]{1,2})/i);
+      const mRate = compactRaw.match(/1\s*CNY\s*=\s*([0-9]+\.[0-9]+)\s*HKD/i);
+      const mDt = compactRaw.match(/(\d{2})\/(\d{2})\/(\d{2})\s+\d{2}:\d{2}/);
+      const mIso = compactRaw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
 
       let dateStr = new Date().toISOString().slice(0, 10);
       if (mDt) dateStr = `20${mDt[3]}-${mDt[2]}-${mDt[1]}`;
       else if (mIso) dateStr = `${mIso[1]}-${String(mIso[2]).padStart(2, "0")}-${String(mIso[3]).padStart(2, "0")}`;
 
       let shop = "";
-      for (let i = 0; i < lines.length; i++) {
-        if (/訂單詳情|订单详情/.test(lines[i])) {
-          let val = lines[i].replace(/^.*?(?:訂單詳情|订单详情)\s*[:：]?\s*/, "").trim();
-          if (!val && i + 1 < lines.length) val = lines[i + 1];
+      for (let i = 0; i < compactLines.length; i++) {
+        if (/訂單詳情|订单详情/.test(compactLines[i])) {
+          let val = compactLines[i].replace(/^.*?(?:訂單詳情|订单详情)\s*[:：]?\s*/, "").trim();
+          if (!val && i + 1 < compactLines.length) val = compactLines[i + 1];
           shop = val.replace(/\s*與其他.*$/, "").replace(/\s*[\(（]如適用[\)）].*$/, "").trim();
           break;
         }
       }
 
-      const mMerch = raw.match(/(?:商戶訂單號|商户订单号)\s*[:：]?\s*(T200P)?([A-Z0-9]{12,30})/i);
+      const mMerch = compactRaw.match(/(?:商戶訂單號|商户订单号)\s*[:：]?\s*(T200P)?([A-Z0-9]{12,30})/i);
       const orderNo = mMerch ? mMerch[2].trim() : "";
 
       const itemLines = [];
       let inNotes = false;
-      for (const ln of lines) {
+      for (const ln of compactLines) {
         if (/備註|备注/.test(ln)) {
           inNotes = true;
           const rest = ln.replace(/^.*?(?:備註|备注)\s*[:：]?\s*/, "").trim();
@@ -1040,12 +1050,17 @@
       const qty = mQty ? Math.max(1, parseInt(mQty[1], 10)) : 1;
 
       const cny = mOrdAmt ? parseFloat(mOrdAmt[2].replace(/,/g, "")) || 0 : 0;
+      const ordHkd = mOrdAmt ? parseFloat(mOrdAmt[1].replace(/,/g, "")) || 0 : 0;
+      const discHkd = mDisc ? parseFloat(mDisc[1].replace(/,/g, "")) || 0 : 0;
+      const feeHkd = mFee ? parseFloat(mFee[1].replace(/,/g, "")) || 0 : 0;
       const rate = mRate ? parseFloat(mRate[1]) || 1.188 : 1.188;
       const hkd = mPaid
         ? parseFloat(mPaid[1].replace(/,/g, "")) || 0
-        : (mOrdAmt ? parseFloat(mOrdAmt[1].replace(/,/g, "")) || 0 : 0);
+        : (ordHkd > 0 ? Math.max(0, ordHkd - discHkd + feeHkd) : 0);
 
       return [{
+        page: pageNum,
+        _isAlipayReceipt: true,
         status: "paid",
         date: dateStr,
         category: cat,
@@ -1057,11 +1072,59 @@
         rate,
         hkd: Number(hkd.toFixed(2)),
         orderNo,
-        notes: sourceLabel ? `From ${sourceLabel}` : "Pasted AlipayHK receipt"
+        notes: sourceLabel ? `AlipayHK (${sourceLabel})` : "AlipayHK receipt"
       }];
     }
 
-    // 2. Check Cost-Sheet Tabular Rows (Tab/pipe/multi-space separated with Date + costs)
+    // 2. Check Taobao / Tmall Order Screenshot Text
+    if (/实付款|實付款|商品总价|订单信息|订单编号|付款时间|进店逛逛/.test(raw)) {
+      const mPayDate = raw.match(/付款[时時][间間]\s*(20\d{2}-\d{2}-\d{2})/) || raw.match(/(20\d{2}-\d{2}-\d{2})\s+\d{2}:\d{2}/);
+      const dateStr = mPayDate ? mPayDate[1] : new Date().toISOString().slice(0, 10);
+      const mOrd = raw.match(/订单(?:信息|编号)[^\d]*(\d{15,24})/) || raw.match(/支付宝交易号[^\d]*(\d{18,30})/);
+      const orderNo = mOrd ? mOrd[1] : "";
+
+      const mPayHkd = raw.match(/[实實]付款\s*HKD\s*([0-9,]+\.?[0-9]*)/i);
+      const mPayCny = raw.match(/[实實]付款\s*[¥￥]\s*([0-9,]+\.?[0-9]*)/);
+      const mGoods = raw.match(/商品总价[^\d¥￥]*[¥￥]?\s*([0-9,]+\.?[0-9]*)/);
+      const cny = mPayCny ? parseFloat(mPayCny[1].replace(/,/g, "")) || 0 : (mGoods ? parseFloat(mGoods[1].replace(/,/g, "")) || 0 : 0);
+      const hkd = mPayHkd ? parseFloat(mPayHkd[1].replace(/,/g, "")) || 0 : Number((cny * 1.188 * 1.01).toFixed(2));
+
+      let shop = "";
+      for (const ln of lines) {
+        if (ln.includes("进店逛逛")) {
+          shop = ln.split("进店逛逛")[0].replace(/^(?:天猫|淘宝|企)\s*/, "").replace(/>+$/, "").trim();
+          break;
+        }
+      }
+      const skipRe = /已签收|已簽收|领采购|商品总价|运费|海外运费|实付款|价格明细|订单信息|订单编号|支付方式|收货信息|支付宝|创建时间|付款时间|发货时间|成交时间|加入购物车|申请售后|退货宝|包邮到港/;
+      const itemLines = [];
+      let qty = 0;
+      for (const ln of lines) {
+        for (const mq of ln.matchAll(/(?:^|\s)[x×](\d{1,3})(?:\s|$)/gi)) {
+          qty += parseInt(mq[1], 10);
+        }
+        if (skipRe.test(ln) || (shop && ln.includes(shop)) || /^[¥￥]?\s*[0-9.]+\s*(?:[x×]\d+)?$/i.test(ln)) continue;
+        if (ln.length >= 4 && !/^\d{15,}$/.test(ln)) itemLines.push(ln);
+      }
+
+      return [{
+        page: pageNum,
+        status: "paid",
+        date: dateStr,
+        category: cat,
+        shop: shop || "Taobao / Tmall Shop",
+        itemEn: itemLines[0] || "Taobao Purchase",
+        itemZh: itemLines.slice(0, 3).join("; "),
+        qty: qty > 0 ? qty : 1,
+        cny: Number(cny.toFixed(2)),
+        rate: 1.188,
+        hkd: Number(hkd.toFixed(2)),
+        orderNo,
+        notes: sourceLabel ? `Taobao (${sourceLabel})` : "Taobao order"
+      }];
+    }
+
+    // 3. Check Cost-Sheet Tabular Rows (Tab/pipe/multi-space separated with Date + costs)
     const sheetRows = [];
     for (const ln of lines) {
       const mDate = ln.match(/\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2})\b/);
@@ -1083,11 +1146,12 @@
         rest = rest.slice(0, mQ.index).trim();
       }
       const segs = rest.split(/\t|\||\s{2,}/).map((s) => s.trim()).filter(Boolean);
-      const rowCat = detectCategoryFromText(ln);
+      const rowCat = forcedCat || detectCategoryFromText(ln);
       const shop = segs.length >= 2 ? segs[0] : "Supplier";
       const item = segs.length >= 2 ? segs.slice(1).join(" - ") : (segs[0] || "Cost Sheet Item");
 
       sheetRows.push({
+        page: pageNum,
         status: /upcoming|planned|quote/i.test(ln) ? "upcoming" : "paid",
         date: dateStr,
         category: rowCat,
@@ -1099,100 +1163,169 @@
         rate: cnyVal > 0 ? 1.188 : 0,
         hkd: Number(hkdVal.toFixed(2)),
         orderNo: "",
-        notes: sourceLabel ? `Cost sheet: ${sourceLabel}` : "Pasted cost sheet"
+        notes: sourceLabel ? `Cost sheet: ${sourceLabel}` : "Cost sheet"
       });
     }
-    if (sheetRows.length > 0) return sheetRows;
+    if (sheetRows.length >= 1) return sheetRows;
 
-    // 3. Fallback General Receipt / Quotation
+    // 4. General HK Supplier Quotation / Invoice Parser
     const today = new Date().toISOString().slice(0, 10);
     const mDate = raw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
     const dateStr = mDate ? `${mDate[1]}-${String(mDate[2]).padStart(2, "0")}-${String(mDate[3]).padStart(2, "0")}` : today;
-    const mHkd = raw.match(/(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/i);
-    const mCny = raw.match(/(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/i);
-    const hkd = mHkd ? parseFloat(mHkd[1].replace(/,/g, "")) || 0 : 0;
-    const cny = mCny ? parseFloat(mCny[1].replace(/,/g, "")) || 0 : 0;
+
+    const mSup = raw.match(/(?:Supplier|Vendor|Merchant|Seller|Company|From|商戶|供应商)\s*[:：]\s*(.+)/i);
+    let shop = mSup ? mSup[1].trim().slice(0, 60) : "";
+    if (!shop) {
+      const corpLine = lines.find((ln) => /ltd|limited|co\.|inc|company|store|shop|有限公司|公司|店/i.test(ln));
+      shop = corpLine ? corpLine.slice(0, 60) : lines[0].slice(0, 50);
+    }
+
+    const mRef = raw.match(/(?:Invoice|Quotation|Quote|Order|Receipt|PO|Ref|單號|单号)[ \t]*(?:No\.?|#)?[ \t]*[:：]?[ \t]*([A-Z0-9][A-Z0-9\-/]*\d[A-Z0-9\-/]*)/i);
+    const orderNo = mRef ? mRef[1].trim() : "";
+
+    const mQty = raw.match(/(?:Qty|Quantity|數量|数量)\s*[:：]?\s*(\d{1,4})/i);
+    const qty = mQty ? Math.max(1, parseInt(mQty[1], 10)) : 1;
+
+    const mTotHkd = raw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|總計|总计|合計|合计)[^\n\d]{0,25}(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/i);
+    const mTotCny = raw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|總計|总计|合計|合计)[^\n\d]{0,25}(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/i);
+    const allHkd = [...raw.matchAll(/(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
+    const allCny = [...raw.matchAll(/(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
+
+    const hkd = mTotHkd ? parseFloat(mTotHkd[1].replace(/,/g, "")) || 0 : (allHkd.length ? Math.max(...allHkd) : 0);
+    const cny = mTotCny ? parseFloat(mTotCny[1].replace(/,/g, "")) || 0 : (allCny.length ? Math.max(...allCny) : 0);
+
+    const itemCandidates = lines.filter((ln) =>
+      ln !== shop &&
+      !ln.includes(shop) &&
+      !/^(?:invoice|quotation|quote|receipt|date|total|grand total|amount|subtotal|bill to|ship to|tel|phone|email|address|supplier|vendor|merchant|seller|company|from|budget|qty|quantity)\b/i.test(ln)
+    ).map((ln) => ln.replace(/^(?:Item|Description|Product|Specification|Spec)\s*[:：]\s*/i, "").trim()).filter((ln) => ln.length >= 4);
+
+    if (hkd === 0 && cny === 0 && lines.length < 2) return [];
+
     return [{
-      status: /quotation|quote|proforma/i.test(raw) ? "upcoming" : "paid",
+      page: pageNum,
+      status: /quotation|quote|proforma|estimate|报价|報價/i.test(raw) ? "upcoming" : (/receipt|paid|收据|收據/i.test(raw) ? "paid" : "pending"),
       date: dateStr,
       category: cat,
-      shop: lines[0].slice(0, 50),
-      itemEn: (lines[1] || lines[0]).slice(0, 90),
-      itemZh: "",
-      qty: 1,
-      cny,
+      shop,
+      itemEn: (itemCandidates[0] || "Imported Expenditure").slice(0, 90),
+      itemZh: itemCandidates.slice(1, 3).join("; ").slice(0, 120),
+      qty,
+      cny: Number(cny.toFixed(2)),
       rate: cny > 0 ? 1.188 : 0,
-      hkd: hkd > 0 ? hkd : (cny > 0 ? Number((cny * 1.188 * 1.01).toFixed(2)) : 0),
-      orderNo: "",
-      notes: sourceLabel || "Pasted receipt"
+      hkd: hkd > 0 ? Number(hkd.toFixed(2)) : (cny > 0 ? Number((cny * 1.188 * 1.01).toFixed(2)) : 0),
+      orderNo,
+      notes: sourceLabel || "Imported from PDF"
     }];
   }
 
-  async function extractTextFromPdfClientFallback(file) {
-    if (!file.name.toLowerCase().endsWith(".pdf")) return [];
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    const latin = new TextDecoder("latin1").decode(bytes);
-    const chunks = [];
-    const litRegex = /\(([^()\\]{3,200})\)/g;
-    let m;
-    while ((m = litRegex.exec(latin)) !== null) chunks.push(m[1]);
+  function groupPdfTextItemsIntoColumns(items) {
+    if (!items || items.length === 0) return [];
+    // Group by approximate X-columns when items sit side-by-side (e.g. multi-column screenshots)
+    const positioned = items
+      .filter((it) => it.str && it.str.trim())
+      .map((it) => ({
+        str: it.str.trim(),
+        x: it.transform[4],
+        y: it.transform[5]
+      }));
 
-    if (typeof DecompressionStream !== "undefined") {
-      const streamRegex = /stream\r?\n/g;
-      while ((m = streamRegex.exec(latin)) !== null) {
-        const start = m.index + m[0].length;
-        const endIdx = latin.indexOf("endstream", start);
-        if (endIdx > start && endIdx - start < 500000) {
-          try {
-            let sliceEnd = endIdx;
-            if (bytes[sliceEnd - 1] === 10) sliceEnd--;
-            if (bytes[sliceEnd - 1] === 13) sliceEnd--;
-            const compressed = bytes.slice(start, sliceEnd);
-            const ds = new DecompressionStream("deflate");
-            const writer = ds.writable.getWriter();
-            writer.write(compressed).catch(() => {});
-            writer.close().catch(() => {});
-            const decompressedBuf = await new Response(ds.readable).arrayBuffer();
-            const txt = new TextDecoder("utf-8", { fatal: false }).decode(decompressedBuf);
-            let tm;
-            while ((tm = litRegex.exec(txt)) !== null) chunks.push(tm[1]);
-          } catch (_) {}
-        }
+    if (positioned.length === 0) return [];
+
+    // Group into lines first (same y within 4pt)
+    positioned.sort((a, b) => (Math.abs(b.y - a.y) > 4 ? b.y - a.y : a.x - b.x));
+    const lines = [];
+    let cur = [positioned[0]];
+    for (let i = 1; i < positioned.length; i++) {
+      if (Math.abs(positioned[i].y - cur[0].y) <= 4) {
+        cur.push(positioned[i]);
+      } else {
+        cur.sort((a, b) => a.x - b.x);
+        lines.push(cur.map((c) => c.str).join("  "));
+        cur = [positioned[i]];
       }
     }
-    return parseReceiptTextClient(chunks.join("\n"), file.name);
+    cur.sort((a, b) => a.x - b.x);
+    lines.push(cur.map((c) => c.str).join("  "));
+    return lines.join("\n");
   }
 
-  async function parseUploadedFile(file) {
-    const endpoints = ["/api/parse-pdf", "http://localhost:8765/api/parse-pdf"];
-    let lastErr = null;
-
-    for (const ep of endpoints) {
-      try {
-        const resp = await fetch(ep, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "X-Filename": encodeURIComponent(file.name)
-          },
-          body: file
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data && data.ok) return data;
-          lastErr = new Error((data && data.error) || "Failed to parse PDF");
+  async function runTesseractOcr(source, onProgress) {
+    if (!window.Tesseract) {
+      throw new Error("Tesseract.js is still loading or blocked offline. You can paste receipt text below instead.");
+    }
+    const res = await window.Tesseract.recognize(source, "chi_tra+chi_sim+eng", {
+      logger: (m) => {
+        if (onProgress && m.status === "recognizing text" && typeof m.progress === "number") {
+          onProgress(`Running OCR (${Math.round(m.progress * 100)}%)...`);
         }
-      } catch (err) {
-        lastErr = err;
       }
+    });
+    return (res && res.data && res.data.text) ? res.data.text : "";
+  }
+
+  async function parseUploadedFile(file, onProgress) {
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp)$/i.test(file.name);
+
+    if (isImage) {
+      if (onProgress) onProgress(`Running browser OCR on "${file.name}"...`);
+      const text = await runTesseractOcr(file, onProgress);
+      const items = parseReceiptTextClient(text, file.name, 1);
+      items.forEach((it) => { delete it._isAlipayReceipt; });
+      return { ok: true, filename: file.name, pageCount: 1, ocrUsed: true, items };
     }
 
-    const fallbackItems = await extractTextFromPdfClientFallback(file);
-    if (fallbackItems.length > 0) {
-      return { ok: true, filename: file.name, pageCount: 1, items: fallbackItems, offlineFallback: true };
+    if (isPdf) {
+      if (!window.pdfjsLib) {
+        throw new Error("PDF.js is still loading or unavailable offline.");
+      }
+      if (onProgress) onProgress(`Reading PDF "${file.name}" with PDF.js...`);
+      const buf = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+      const pageCount = Math.min(pdf.numPages, 40);
+      const allItems = [];
+      let lastCategory = "";
+      let ocrUsed = false;
+
+      for (let p = 1; p <= pageCount; p++) {
+        if (onProgress) onProgress(`Parsing PDF page ${p} of ${pageCount}...`);
+        const page = await pdf.getPage(p);
+        const textContent = await page.getTextContent();
+        let pageText = groupPdfTextItemsIntoColumns(textContent.items);
+
+        // If the page is a scanned/screenshot PDF (little or no selectable text), render & OCR it with Tesseract.js
+        const nonHeaderText = String(pageText || "").replace(/2026\/27.*$/gm, "").trim();
+        if (nonHeaderText.length < 20 && window.Tesseract) {
+          ocrUsed = true;
+          const viewport = page.getViewport({ scale: 2.0 });
+          const canvas = document.createElement("canvas");
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext("2d");
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const ocrText = await runTesseractOcr(canvas, (msg) => {
+            if (onProgress) onProgress(`Page ${p}/${pageCount}: ${msg}`);
+          });
+          pageText = (pageText ? pageText + "\n" : "") + ocrText;
+        }
+
+        const cat = detectCategoryFromText(pageText);
+        if (/after renovation|recurrent grant|dt society/i.test(pageText)) {
+          lastCategory = cat;
+        }
+
+        const pageItems = parseReceiptTextClient(pageText, `${file.name} p.${p}`, p, lastCategory || cat);
+        pageItems.forEach((it) => {
+          delete it._isAlipayReceipt;
+          allItems.push(it);
+        });
+      }
+
+      return { ok: true, filename: file.name, pageCount, ocrUsed, items: allItems };
     }
-    throw lastErr || new Error("Could not connect to local PDF parser. Run Start_DT_Tracker.command for full PDF & OCR detection, or paste the receipt text below.");
+
+    throw new Error("Unsupported file type. Please upload a PDF, PNG, or JPG file.");
   }
 
   function fillManualFormWithDetected(det, sourceName) {
@@ -1223,7 +1356,9 @@
     const statusSpan = document.getElementById("autofillStatusText");
     statusSpan.textContent = `Scanning "${file.name}"...`;
     try {
-      const res = await parseUploadedFile(file);
+      const res = await parseUploadedFile(file, (msg) => {
+        statusSpan.textContent = msg;
+      });
       if (!res.items || res.items.length === 0) {
         statusSpan.textContent = `No fields detected from "${file.name}". Please fill in manually below.`;
         return;
@@ -1421,12 +1556,15 @@
     showUploadedPreview(file);
     pdfErrorBox.classList.add("hidden");
     pdfReviewSection.classList.add("hidden");
-    document.getElementById("pdfLoadingText").textContent = `Scanning "${file.name}" and detecting Date, Budget Category, Shop, Item & Cost...`;
+    const loadingText = document.getElementById("pdfLoadingText");
+    loadingText.textContent = `Scanning "${file.name}" and detecting Date, Budget Category, Shop, Item & Cost...`;
     pdfLoadingBox.classList.remove("hidden");
     btnConfirmImportPdf.disabled = true;
 
     try {
-      const res = await parseUploadedFile(file);
+      const res = await parseUploadedFile(file, (msg) => {
+        loadingText.textContent = msg;
+      });
       openPdfImportModalWithResults(res);
     } catch (err) {
       pdfLoadingBox.classList.add("hidden");
