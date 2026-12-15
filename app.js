@@ -1255,9 +1255,16 @@
       throw new Error("Tesseract.js is still loading or blocked offline. You can paste receipt text below instead.");
     }
     const res = await window.Tesseract.recognize(source, "chi_tra+chi_sim+eng", {
+      workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
+      corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core.wasm.js",
+      workerBlobURL: true,
       logger: (m) => {
-        if (onProgress && m.status === "recognizing text" && typeof m.progress === "number") {
+        if (!onProgress) return;
+        if (m.status === "recognizing text" && typeof m.progress === "number") {
           onProgress(`Running OCR (${Math.round(m.progress * 100)}%)...`);
+        } else if (m.status) {
+          const pct = typeof m.progress === "number" ? ` (${Math.round(m.progress * 100)}%)` : "";
+          onProgress(`OCR: ${m.status}${pct}...`);
         }
       }
     });
@@ -1282,7 +1289,10 @@
       }
       if (onProgress) onProgress(`Reading PDF "${file.name}" with PDF.js...`);
       const buf = await file.arrayBuffer();
-      const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+      const pdf = await window.pdfjsLib.getDocument({
+        data: new Uint8Array(buf),
+        disableWorker: true
+      }).promise;
       const pageCount = Math.min(pdf.numPages, 40);
       const allItems = [];
       let lastCategory = "";
