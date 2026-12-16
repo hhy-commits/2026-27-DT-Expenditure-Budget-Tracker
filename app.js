@@ -1170,46 +1170,79 @@
 
     // 4. General HK Supplier Quotation / Invoice Parser
     const today = new Date().toISOString().slice(0, 10);
-    const mDate = raw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
-    const dateStr = mDate ? `${mDate[1]}-${String(mDate[2]).padStart(2, "0")}-${String(mDate[3]).padStart(2, "0")}` : today;
-
-    const mSup = raw.match(/(?:Supplier|Vendor|Merchant|Seller|Company|From|商戶|供应商)\s*[:：]\s*(.+)/i);
-    let shop = mSup ? mSup[1].trim().slice(0, 60) : "";
-    if (!shop) {
-      const corpLine = lines.find((ln) => /ltd|limited|co\.|inc|company|store|shop|有限公司|公司|店/i.test(ln));
-      shop = corpLine ? corpLine.slice(0, 60) : lines[0].slice(0, 50);
+    const monthsMap = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    let dateStr = today;
+    const mIso = compactRaw.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    const mDmy = compactRaw.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/);
+    const mMon = compactRaw.match(/\b(\d{1,2})[\s\-/](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-/](20\d{2}|\d{2})\b/i);
+    if (mIso) {
+      dateStr = `${mIso[1]}-${String(mIso[2]).padStart(2, "0")}-${String(mIso[3]).padStart(2, "0")}`;
+    } else if (mDmy) {
+      dateStr = `${mDmy[3]}-${String(mDmy[2]).padStart(2, "0")}-${String(mDmy[1]).padStart(2, "0")}`;
+    } else if (mMon) {
+      const mm = monthsMap[mMon[2].slice(0, 3).toLowerCase()];
+      const yr = mMon[3].length === 2 ? `20${mMon[3]}` : mMon[3];
+      dateStr = `${yr}-${String(mm).padStart(2, "0")}-${String(mMon[1]).padStart(2, "0")}`;
     }
 
-    const mRef = raw.match(/(?:Invoice|Quotation|Quote|Order|Receipt|PO|Ref|單號|单号)[ \t]*(?:No\.?|#)?[ \t]*[:：]?[ \t]*([A-Z0-9][A-Z0-9\-/]*\d[A-Z0-9\-/]*)/i);
+    // Supplier / Shop: prefer clean English company entity (Co. Ltd., Limited) if present, else Chinese company line
+    const corpEnLine = compactLines.find((ln) =>
+      /(?:co\.?\s*ltd\.?|limited|inc\.?|corporation)/i.test(ln) &&
+      !/^(?:for and on behalf|confirmed|authorized|to\s*[:：])/i.test(ln)
+    );
+    const corpLine = corpEnLine || compactLines.find((ln) =>
+      /(?:printing|engineering|technology|company|有限公司|公司)/i.test(ln) &&
+      !/^(?:for and on behalf|confirmed|authorized|to\s*[:：])/i.test(ln)
+    );
+    const mSup = compactRaw.match(/(?:Supplier|Vendor|Merchant|Seller|Company|商戶|供应商)\s*[:：]\s*(.+)/i);
+    let shop = corpLine ? corpLine.replace(/^(?:Supplier|Company)\s*[:：]\s*/i, "").trim().slice(0, 70) : "";
+    if (!shop && mSup) shop = mSup[1].trim().slice(0, 70);
+    if (!shop) shop = compactLines[0].slice(0, 50);
+
+    const mRef = compactRaw.match(/(?:Invoice|Quotation|Quote|Order|Receipt|PO|Ref|單號|单号)[ \t]*(?:No\.?|#)?[ \t]*[:：]?[ \t]*([A-Z0-9][A-Z0-9\-/]*\d[A-Z0-9\-/]*)/i);
     const orderNo = mRef ? mRef[1].trim() : "";
 
-    const mQty = raw.match(/(?:Qty|Quantity|數量|数量)\s*[:：]?\s*(\d{1,4})/i);
-    const qty = mQty ? Math.max(1, parseInt(mQty[1], 10)) : 1;
+    const mQtyExplicit = compactRaw.match(/(?:Qty|Quantity|數量|数量)\s*[:：]?\s*(\d{1,6})/i);
+    const mQtyUnit = compactRaw.match(/\b(\d{1,6})\s*(?:pcs|pc|sets?|copies|units?|個|件|份|本|張|套)\b/i);
+    const qty = mQtyExplicit
+      ? Math.max(1, parseInt(mQtyExplicit[1], 10))
+      : (mQtyUnit ? Math.max(1, parseInt(mQtyUnit[1], 10)) : 1);
 
-    const mTotHkd = raw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|總計|总计|合計|合计)[^\n\d]{0,25}(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/i);
-    const mTotCny = raw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|總計|总计|合計|合计)[^\n\d]{0,25}(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/i);
-    const allHkd = [...raw.matchAll(/(?:HK\$|HKD)\s*([0-9,]+\.?[0-9]*)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
-    const allCny = [...raw.matchAll(/(?:CNY|RMB|¥|￥)\s*([0-9,]+\.?[0-9]*)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
+    const mTotHkd = compactRaw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|Price|價錢|價格|金額|總計|总计|合計|合计)[^\n\d]{0,25}(?:HK[$S]|HKD)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+    const mTotCny = compactRaw.match(/(?:Grand\s*Total|Total\s*Amount|Amount\s*Due|Net\s*Total|Total|Price|價錢|價格|金額|總計|总计|合計|合计)[^\n\d]{0,25}(?:CNY|RMB|¥|￥)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+    const allHkd = [...compactRaw.matchAll(/(?:HK[$S]|HKD)\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
+    const allCny = [...compactRaw.matchAll(/(?:CNY|RMB|¥|￥)\s*([0-9,]+(?:\.[0-9]{1,2})?)/gi)].map((m) => parseFloat(m[1].replace(/,/g, "")) || 0);
 
     const hkd = mTotHkd ? parseFloat(mTotHkd[1].replace(/,/g, "")) || 0 : (allHkd.length ? Math.max(...allHkd) : 0);
     const cny = mTotCny ? parseFloat(mTotCny[1].replace(/,/g, "")) || 0 : (allCny.length ? Math.max(...allCny) : 0);
 
-    const itemCandidates = lines.filter((ln) =>
+    // Item Name: prefer "Re :" / "Subject :" / "Item :" if present, then collect specs (Size/Pages/Colour/Paper/Binding)
+    const mRe = compactRaw.match(/(?:^|\n)\s*(?:Re|Subject|Project|Item|Description|Product|項目|主題)\s*[:：]\s*(.+)/i);
+    const specLines = compactLines.filter((ln) =>
+      /^(?:Size|Pages|Colour|Color|Paper|Binding|Proof|Material|Spec|Specification)\s*[:：]/i.test(ln)
+    ).map((ln) => ln.replace(/\s+/g, " ").trim());
+
+    const itemCandidates = compactLines.filter((ln) =>
       ln !== shop &&
       !ln.includes(shop) &&
-      !/^(?:invoice|quotation|quote|receipt|date|total|grand total|amount|subtotal|bill to|ship to|tel|phone|email|address|supplier|vendor|merchant|seller|company|from|budget|qty|quantity)\b/i.test(ln)
-    ).map((ln) => ln.replace(/^(?:Item|Description|Product|Specification|Spec)\s*[:：]\s*/i, "").trim()).filter((ln) => ln.length >= 4);
+      !/^(?:invoice|quotation|quote|receipt|date|total|grand total|amount|subtotal|price|to|attn|from|tel|fax|moblie|mobile|phone|email|address|rm\s|room\s|delivery|payment|paymant|for and on behalf|confirmed|authorized|supplier|vendor|merchant|seller|company|budget|qty|quantity)\b/i.test(ln)
+    ).map((ln) => ln.replace(/^(?:Re|Subject|Item|Description|Product|Specification|Spec)\s*[:：]\s*/i, "").trim()).filter((ln) => ln.length >= 4);
 
-    if (hkd === 0 && cny === 0 && lines.length < 2) return [];
+    if (hkd === 0 && cny === 0 && compactLines.length < 2) return [];
+
+    const itemEn = mRe ? mRe[1].trim().slice(0, 90) : (itemCandidates[0] || "Imported Expenditure").slice(0, 90);
+    const itemZh = specLines.length > 0
+      ? specLines.slice(0, 4).join(" | ").slice(0, 140)
+      : itemCandidates.slice(1, 3).join("; ").slice(0, 120);
 
     return [{
       page: pageNum,
-      status: /quotation|quote|proforma|estimate|报价|報價/i.test(raw) ? "upcoming" : (/receipt|paid|收据|收據/i.test(raw) ? "paid" : "pending"),
+      status: /quotation|quote|proforma|estimate|报价|報價/i.test(compactRaw) ? "upcoming" : (/receipt|paid|收据|收據/i.test(compactRaw) ? "paid" : "pending"),
       date: dateStr,
       category: cat,
       shop,
-      itemEn: (itemCandidates[0] || "Imported Expenditure").slice(0, 90),
-      itemZh: itemCandidates.slice(1, 3).join("; ").slice(0, 120),
+      itemEn,
+      itemZh,
       qty,
       cny: Number(cny.toFixed(2)),
       rate: cny > 0 ? 1.188 : 0,
@@ -1250,11 +1283,33 @@
     return lines.join("\n");
   }
 
+  async function preprocessImageForOcr(source) {
+    // Upscale low-res images (< 1600px wide) to 2x with grayscale contrast for much sharper OCR
+    if (!(source instanceof File || source instanceof Blob)) return source;
+    try {
+      const bitmap = await createImageBitmap(source);
+      const scale = bitmap.width < 1500 ? 2.0 : 1.0;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.filter = "grayscale(100%) contrast(135%)";
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      return canvas;
+    } catch (_) {
+      return source;
+    }
+  }
+
   async function runTesseractOcr(source, onProgress) {
     if (!window.Tesseract) {
       throw new Error("Tesseract.js is still loading or blocked offline. You can paste receipt text below instead.");
     }
-    const res = await window.Tesseract.recognize(source, "chi_tra+chi_sim+eng", {
+    const prepared = await preprocessImageForOcr(source);
+    const res = await window.Tesseract.recognize(prepared, "chi_tra+chi_sim+eng", {
       workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js",
       corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5/tesseract-core.wasm.js",
       workerBlobURL: true,
