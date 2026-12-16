@@ -3,11 +3,14 @@
 
   const STORAGE_KEY_ITEMS = "dt_2627_expenditures_v1";
   const STORAGE_KEY_BUDGETS = "dt_2627_budget_caps_v1";
+  const STORAGE_KEY_AI_KEY = "dt_2627_gemini_key_v1";
+  const STORAGE_KEY_AI_MODEL = "dt_2627_gemini_model_v1";
 
   const DEFAULT_CATEGORIES = [
     "2026/27 DT society",
     "2026/27 DT recurrent grant",
-    "2026/27 DT Budget for after renovation"
+    "2026/27 DT Budget for after renovation",
+    "HKscience Fair"
   ];
 
   // All 34 verified records from 2627 DT Online Purchase (1).pdf
@@ -989,6 +992,7 @@
 
   function detectCategoryFromText(text) {
     const t = String(text || "").toLowerCase();
+    if (t.includes("hkscience") || t.includes("science fair")) return "HKscience Fair";
     if (t.includes("after renovation") || t.includes("renovation")) return "2026/27 DT Budget for after renovation";
     if (t.includes("recurrent grant") || t.includes("recurrent")) return "2026/27 DT recurrent grant";
     if (t.includes("dt society") || t.includes("society")) return "2026/27 DT society";
@@ -1326,7 +1330,163 @@
     return (res && res.data && res.data.text) ? res.data.text : "";
   }
 
+  async function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("Could not read file for AI scan"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function getAiConfig() {
+    return {
+      key: (localStorage.getItem(STORAGE_KEY_AI_KEY) || "").trim(),
+      model: localStorage.getItem(STORAGE_KEY_AI_MODEL) || "gemini-2.5-flash"
+    };
+  }
+
+  function updateAiStatusUi() {
+    const { key, model } = getAiConfig();
+    const navLabel = document.getElementById("aiNavLabel");
+    const banner = document.getElementById("aiModeBanner");
+    const modeText = document.getElementById("aiModeText");
+    const btnOpen = document.getElementById("btnOpenAiFromUpload");
+    if (key) {
+      if (navLabel) navLabel.textContent = "AI Scan: Ready";
+      if (banner) banner.classList.add("ai-active");
+      if (modeText) modeText.innerHTML = `<strong>Gemini Vision AI (${escapeHtml(model)})</strong> active &mdash; works with any invoice, receipt, or quotation layout.`;
+      if (btnOpen) btnOpen.textContent = "AI Settings";
+    } else {
+      if (navLabel) navLabel.textContent = "AI Scan: Off";
+      if (banner) banner.classList.remove("ai-active");
+      if (modeText) modeText.innerHTML = `Using <strong>Free Browser Parser (PDF.js + Tesseract.js)</strong>. For any invoice layout, enable Gemini Vision AI.`;
+      if (btnOpen) btnOpen.textContent = "Configure Gemini AI Key";
+    }
+  }
+
+  async function parseWithGeminiAI(file, apiKey, model, onProgress) {
+    if (onProgress) onProgress(`Sending "${file.name}" to Gemini Vision AI (${model})...`);
+    const base64Data = await fileToBase64(file);
+    let mimeType = file.type;
+    if (!mimeType) {
+      if (/\.pdf$/i.test(file.name)) mimeType = "application/pdf";
+      else if (/\.png$/i.test(file.name)) mimeType = "image/png";
+      else if (/\.webp$/i.test(file.name)) mimeType = "image/webp";
+      else mimeType = "image/jpeg";
+    }
+
+    const categoriesList = getAllCategories().join(", ");
+    const promptText = [
+      "Extract all purchase / expenditure / quotation line-item orders from this document (PDF or receipt/invoice image).",
+      "Rules:",
+      "- Return JSON matching the schema. If multiple orders exist on the page, return one object per shop order.",
+      "- date: YYYY-MM-DD (convert formats like 8-Dec-26 or 08/12/26 to 2026-12-08).",
+      `- category: pick the closest match from [${categoriesList}], defaulting to "${DEFAULT_CATEGORIES[0]}" if unclear.`,
+      "- shop: Supplier / Company / Shop name (prefer the company name over a contact person).",
+      "- itemEn: Concise item title / subject (e.g. from Re:, Item, Description, or product title).",
+      "- itemZh: Original Chinese description or key specifications (Size, Pages, Colour, Specs), if any.",
+      "- qty: Integer quantity (e.g. 1200 from 1200pcs, or sum of quantities in the order; default 1).",
+      "- cny: Amount in CNY/RMB (0 if billed directly in HKD).",
+      "- hkd: Final net amount in HKD (e.g. -HKD 1,312.85 -> 1312.85, HK$1,800.00 -> 1800.00). If only CNY is shown, estimate hkd = round(cny * 1.188 * 1.01, 2).",
+      "- status: 'upcoming' for quotations/estimates/proforma, 'paid' for paid receipts/orders, 'pending' for unpaid invoices.",
+      "- orderNo: Order No., Quotation No., or Invoice No. (strip leading T200P if present on AlipayHK merchant order no)."
+    ].join("\n");
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = {
+      contents: [{
+        parts: [
+          { inlineData: { mimeType, data: base64Data } },
+          { text: promptText }
+        ]
+      }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            items: {
+              type: "ARRAY",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  date: { type: "STRING" },
+                  category: { type: "STRING" },
+                  shop: { type: "STRING" },
+                  itemEn: { type: "STRING" },
+                  itemZh: { type: "STRING" },
+                  qty: { type: "INTEGER" },
+                  cny: { type: "NUMBER" },
+                  hkd: { type: "NUMBER" },
+                  status: { type: "STRING" },
+                  orderNo: { type: "STRING" }
+                },
+                required: ["date", "category", "shop", "itemEn", "qty", "cny", "hkd", "status"]
+              }
+            }
+          },
+          required: ["items"]
+        }
+      }
+    };
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+
+    if (!resp.ok) {
+      let errMsg = `Gemini API error (${resp.status})`;
+      try {
+        const errJson = await resp.json();
+        if (errJson && errJson.error && errJson.error.message) errMsg = errJson.error.message;
+      } catch (_) {}
+      throw new Error(errMsg);
+    }
+
+    const data = await resp.json();
+    const textOut = data && data.candidates && data.candidates[0] && data.candidates[0].content &&
+      data.candidates[0].content.parts && data.candidates[0].content.parts[0] &&
+      data.candidates[0].content.parts[0].text;
+    if (!textOut) throw new Error("Gemini AI returned an empty response.");
+
+    const parsed = JSON.parse(textOut);
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const normalized = rawItems.map((it) => ({
+      page: 1,
+      status: ["paid", "upcoming", "pending"].includes(it.status) ? it.status : "paid",
+      date: /^\d{4}-\d{2}-\d{2}$/.test(it.date || "") ? it.date : new Date().toISOString().slice(0, 10),
+      category: it.category || DEFAULT_CATEGORIES[0],
+      shop: it.shop || "Supplier",
+      itemEn: it.itemEn || "AI Detected Item",
+      itemZh: it.itemZh || "",
+      qty: Math.max(1, parseInt(it.qty, 10) || 1),
+      cny: Number((Number(it.cny) || 0).toFixed(2)),
+      rate: Number(it.cny) > 0 ? 1.188 : 0,
+      hkd: Number((Number(it.hkd) || 0).toFixed(2)),
+      orderNo: it.orderNo || "",
+      notes: `Gemini AI (${file.name})`
+    }));
+
+    return { ok: true, filename: file.name, pageCount: 1, aiUsed: true, items: normalized };
+  }
+
   async function parseUploadedFile(file, onProgress) {
+    const { key, model } = getAiConfig();
+    if (key) {
+      try {
+        return await parseWithGeminiAI(file, key, model, onProgress);
+      } catch (aiErr) {
+        showToast(`Gemini AI fallback: ${aiErr.message}`);
+      }
+    }
+
     const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
     const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp)$/i.test(file.name);
 
@@ -1376,7 +1536,7 @@
         }
 
         const cat = detectCategoryFromText(pageText);
-        if (/after renovation|recurrent grant|dt society/i.test(pageText)) {
+        if (/after renovation|recurrent grant|dt society|hkscience|science fair/i.test(pageText)) {
           lastCategory = cat;
         }
 
@@ -1938,6 +2098,45 @@
     renderTable();
   });
 
+  // --- Gemini AI Settings Modal Events ---
+  const aiSettingsModal = document.getElementById("aiSettingsModal");
+  function openAiSettingsModal() {
+    const { key, model } = getAiConfig();
+    document.getElementById("fieldGeminiKey").value = key;
+    document.getElementById("fieldGeminiModel").value = model;
+    aiSettingsModal.classList.remove("hidden");
+  }
+  function closeAiSettingsModal() {
+    aiSettingsModal.classList.add("hidden");
+  }
+
+  document.getElementById("btnAiSettings").addEventListener("click", openAiSettingsModal);
+  document.getElementById("btnOpenAiFromUpload").addEventListener("click", openAiSettingsModal);
+  document.getElementById("btnCloseAiModal").addEventListener("click", closeAiSettingsModal);
+  document.getElementById("btnCancelAiModal").addEventListener("click", closeAiSettingsModal);
+  aiSettingsModal.addEventListener("click", (e) => { if (e.target === aiSettingsModal) closeAiSettingsModal(); });
+
+  document.getElementById("btnClearAiKey").addEventListener("click", () => {
+    localStorage.removeItem(STORAGE_KEY_AI_KEY);
+    document.getElementById("fieldGeminiKey").value = "";
+    updateAiStatusUi();
+    closeAiSettingsModal();
+    showToast("Gemini AI key cleared (using free browser OCR)");
+  });
+
+  document.getElementById("aiSettingsForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const key = document.getElementById("fieldGeminiKey").value.trim();
+    const model = document.getElementById("fieldGeminiModel").value;
+    if (key) localStorage.setItem(STORAGE_KEY_AI_KEY, key);
+    else localStorage.removeItem(STORAGE_KEY_AI_KEY);
+    localStorage.setItem(STORAGE_KEY_AI_MODEL, model);
+    updateAiStatusUi();
+    closeAiSettingsModal();
+    showToast(key ? "Gemini Vision AI enabled!" : "Saved (free browser OCR active)");
+  });
+
   // Initial Render
+  updateAiStatusUi();
   render();
 })();

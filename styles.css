@@ -1250,3 +1250,25 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Gemini AI Mode Banner */
+.ai-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.ai-banner.ai-active {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #166534;
+}
